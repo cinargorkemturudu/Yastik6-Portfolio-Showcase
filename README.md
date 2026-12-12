@@ -31,7 +31,7 @@ Rate limited to 30 requests/min per IP (HTTP 429 with `Retry-After` beyond that)
 |---|---|
 | Production, 7-day window (Oct 2026) | **0** errors · **32,540** successful price fetches · **93** unauthorized requests blocked |
 | Price history retention | **6.09M → 356k rows** (~94% smaller) after downsampling old data |
-| Market data providers | **6** (Harem, Binance, FreeCurrency + Yahoo Forex / Crypto / BIST), 2 of them automatic fallbacks |
+| Market data sources | **4** (gold, crypto, stocks, FX) via Harem, Binance, FreeCurrency and Yahoo, 2 of them automatic fallbacks |
 | Automated tests | **74** backend (xUnit, incl. in-memory API pipeline tests) · **40** frontend (flutter_test) |
 
 ## 2. System Architecture (C4 Level 2)
@@ -187,5 +187,28 @@ An audit of the backup flow found that restore wrote the downloaded file over th
 * **Alerting:** Telegram alerts for provider crashes, fallbacks, recoveries, rejected prices and re-anchors, all de-duplicated with a one-hour mute. A nightly report summarizes the day's incidents, and a `/rapor` chat command produces one on demand.
 * **Data retention:** A daily worker keeps the last 7 days of price history at full detail, downsamples 7–30 days to 2-hour buckets and older data to daily buckets. This shrank the table from 6.09M to 356k rows.
 * **API hygiene:** Per-IP sliding-window rate limiting, a `/api/health` endpoint with a database check, ProblemDetails error responses and correctly configured forwarded headers behind the proxy.
+
+</details>
+
+<details>
+<summary><b>▶ 9. Server & Deployment</b> <i>(Click to expand)</i></summary>
+
+<br>
+
+![Production server architecture: Cloudflare, Oracle Cloud VCN, nginx, Docker Compose and the CI/CD path](docs/Server%20Architecture%20Diagram.png)
+
+The API runs on a single Oracle Cloud VM (Ubuntu 24.04, ARM64, Frankfurt). I run it myself, and the layers below are what I checked on the live server rather than what the repo's config files say.
+
+* **Edge:** Cloudflare sits in front in **Full (strict)** mode. The origin serves a Cloudflare Origin CA certificate (valid until 2041, so there is no renewal job), which only Cloudflare trusts. A request that bypasses Cloudflare fails TLS validation.
+* **Network:** The VCN security list admits port 443 only from Cloudflare's published IP ranges, and port 80 is closed. nginx terminates TLS and restores the real client address from `CF-Connecting-IP`, trusting only those same ranges, which is what keeps per-IP rate limiting accurate.
+* **Containers:** The API and Seq bind to `127.0.0.1` only; nothing but nginx is reachable from outside. Secrets live in the server's `.env` and never in the repository.
+* **SSH:** Key-only (password and keyboard-interactive login are off, root can't log in with a password) plus fail2ban: five failed attempts in ten minutes earn a one-hour ban. The server sees roughly 3,400 failed login attempts a day from internet scanners, so this is not hypothetical.
+* **Delivery:** A push to `main` runs the tests on a self-hosted Azure Pipelines agent; only a green run deploys over SSH (`git pull`, then `docker compose up -d --build`).
+
+**Known limitations**
+
+* **One VM, one SQLite file.** There is no failover. A VM outage means API downtime. While the API is down, clients keep working from their on-device data and cached prices.
+* **Deploys restart the stack.** `docker compose down` then `up` means a few seconds of downtime per release. Blue-green or rolling deploys would be the next step if traffic justified it.
+* **SSH is reachable from the internet.** It's mitigated by key-only login and fail2ban rather than removed. Restricting it by source IP would break the deploy agent's access unless that agent's address is pinned first.
 
 </details>
